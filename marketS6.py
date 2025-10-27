@@ -11,15 +11,22 @@ from bs4 import BeautifulSoup
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(SCRIPT_DIR, 'data')
-TODAY_DATE = datetime.date.today()
-OUTPUT_FILENAME = f"증시요약_{TODAY_DATE.strftime('%Y%m')}.md"
-OUTPUT_PATH = os.path.join(DATA_DIR, OUTPUT_FILENAME)
 
 # 특정일자 html파일만 읽기를 원할 경우 설정
+TODAY_DATE = datetime.date.today()
 START_DATE = None
 END_DATE = None
 # START_DATE = datetime.date(2025,10,1)
 # END_DATE = datetime.date(2025,10,31)
+
+# ✅ END_DATE 기준으로 파일명 결정 (없으면 TODAY_DATE 사용)
+if 'END_DATE' in globals() and END_DATE:
+    OUTPUT_FILENAME = f"증시요약_{END_DATE.strftime('%Y%m')}.md"
+else:
+    OUTPUT_FILENAME = f"증시요약_{TODAY_DATE.strftime('%Y%m')}.md"
+# OUTPUT_FILENAME = f"증시요약_{TODAY_DATE.strftime('%Y%m')}.md"
+OUTPUT_PATH_FILENAME = os.path.join(DATA_DIR, OUTPUT_FILENAME)
+
 
 ## 문자열 정규화
 def normalize_reason(text: str) -> str:
@@ -237,11 +244,11 @@ def summarize_market_report(start_date=None, end_date=None):
     lines.append(f"#######################################################################")        # 마지막 줄바꿈
     lines.append(f"")    # 마지막 줄바꿈
     
-    with open(OUTPUT_PATH, "a", encoding="utf-8") as f:
+    with open(OUTPUT_PATH_FILENAME, "a", encoding="utf-8") as f:
         f.write("\n".join(lines))
         f.write("\n")
 
-    print(f"\n✅ 결과가 저장되었습니다: {OUTPUT_PATH}")
+    print(f"\n✅ 결과가 저장되었습니다: {OUTPUT_PATH_FILENAME}")
     
     # # while구문에서 다음 날짜로 지정
     # date_cursor += datetime.timedelta(days=1)
