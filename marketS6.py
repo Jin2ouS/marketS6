@@ -1,0 +1,203 @@
+# created : 2025-10-27
+
+import os
+import re
+import glob
+import datetime
+from collections import defaultdict
+from bs4 import BeautifulSoup
+
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+DATA_DIR = os.path.join(SCRIPT_DIR, 'data')
+DATE_TODAY = datetime.date.today()
+OUTPUT_FILENAME = f"증시요약_{DATE_TODAY.strftime('%Y%m')}.md"
+OUTPUT_PATH = os.path.join(DATA_DIR, OUTPUT_FILENAME)
+
+# 특정일자 html파일만 읽기를 원할 경우 설정
+START_DATE = datetime.date(2025,10,1)
+END_DATE = datetime.date(2025,10,31)
+
+def normalize_reason(text: str) -> str:
+    """사유 문자열 정규화: 공백 제거, 상한가/급등 제거"""
+    text = re.sub(r'\s+', '', text)
+    text = re.sub(r'(상한가|급등)', '', text)
+    return text.strip()
+
+def extract_data_from_html(file_path):
+    """HTML 파일에서 종목명, 상승률, 사유 추출"""
+    with open(file_path, 'r', encoding='euc-kr') as f:
+        soup = BeautifulSoup(f, 'html.parser')
+
+    rows = []
+    for tr in soup.select('table.tbl tr'):
+        tds = tr.find_all('td')
+        if len(tds) < 3:
+            continue
+        stock_info = tds[0].get_text(" ", strip=True)
+        
+        td_lines = [line.strip() for line in tds[0].stripped_strings]
+        if len(td_lines) < 4:
+            continue
+        
+        stock_name = td_lines[0]            # 1️⃣ 종목명
+        # stock_name = re.sub(r'\(.*?\)', '', tds[0].get_text().split()[0]).strip()
+        stock_code = td_lines[1]            # 2️⃣ (종목코드)
+        price = td_lines[2]                 # 3️⃣ 가격
+
+        rate_text = td_lines[3]             # 4️⃣ (+상승률%)
+
+        m = re.search(r'\+([\d\.]+)%', stock_info)
+        if not m:
+            continue
+        rate = float(m.group(1))
+        
+        
+        reason = tds[2].get_text(" ", strip=True)
+
+        rows.append({
+            '종목명': stock_name,
+            '상승률': rate,
+            '사유': reason
+        })
+    return rows
+
+def summarize_themes(start_date=None, end_date=None):
+    """15% 이상 + 동일 사유 3개 이상 테마 및 전체 상승 종목 출력"""
+    if start_date is None:
+        start_date = DATE_TODAY
+    if end_date is None:
+        end_date = DATE_TODAY
+        
+    # ✅ END_DATE가 오늘보다 미래면, 오늘로 수정
+    today = datetime.date.today()
+    if end_date > today:
+        print(f"⚠️ 종료일({end_date})이 오늘({today})보다 이후입니다. → 오늘 날짜로 조정합니다.")
+        end_date = today
+
+    if not os.path.exists(DATA_DIR):
+        print(f"⚠️ 데이터 폴더가 없습니다: {DATA_DIR}")
+        return
+
+    # start_str = start_date.strftime('%Y%m%d')
+    # end_str = end_date.strftime('%Y%m%d')
+
+    all_files = glob.glob(os.path.join(DATA_DIR, '증시요약*.html'))
+    all_files = [f for f in all_files if re.search(r'\d{8}', f)]
+    all_files.sort()
+
+    lines = []
+
+    # 날짜 범위 전체 순회
+    date_cursor = start_date
+    while date_cursor <= end_date:
+        fdate = date_cursor.strftime('%Y%m%d')
+        weekday = ["월", "화", "수", "목", "금", "토", "일"][date_cursor.weekday()]
+        
+        # ✅ 주말(토, 일) 스킵
+        weekday_idx = date_cursor.weekday()  # 0=월 ~ 6=일
+        if weekday_idx in [5, 6]:
+            date_cursor += datetime.timedelta(days=1)
+            continue
+
+        # 날짜 헤더 출력
+        header_line = f"\n📅 증시요약 {date_cursor} ({weekday})\n"
+        print(header_line)
+        lines.append(header_line)
+
+        # 해당 날짜 HTML 파일 확인
+        matched_files = [f for f in all_files if fdate in f]
+
+        if not matched_files:
+            msg = "⚠️ 해당 날짜의 HTML 파일이 존재하지 않습니다."
+            print(msg)
+            lines.append(msg + "\n")
+            date_cursor += datetime.timedelta(days=1)
+            continue
+
+        # 첫 번째 파일 처리
+        file = matched_files[0]
+        rows = extract_data_from_html(file)
+        if not rows:
+            msg = "⚠️ HTML 파일에 데이터가 없습니다."
+            print(msg)
+            lines.append(msg + "\n")
+            date_cursor += datetime.timedelta(days=1)
+            continue
+
+        # 15% 이상만 필터링
+        rows = [r for r in rows if r['상승률'] >= 15.0]
+
+        # 사유 정규화 후 그룹화
+        grouped = defaultdict(list)
+        for r in rows:
+            key = normalize_reason(r['사유'])
+            grouped[key].append(r)
+
+        # # 날짜 헤더
+        # header_line = f"\n📅 증시요약 {date_cursor} ({weekday})\n"
+        # print(header_line)
+        # lines.append(header_line)
+
+        # [테마주] 섹션
+        print("\n[ 테마주 ]")
+        lines.append("\n[ 테마주 ]")
+        found_theme = False
+
+        for reason_key, items in grouped.items():
+            if len(items) >= 3:
+                found_theme = True
+                representative_reason = items[0]['사유']
+                lines.append(f"\n{representative_reason}")
+                print(f"\n{representative_reason}")
+                for s in sorted(items, key=lambda x: x['상승률'], reverse=True):
+                    line_text = f"- {s['종목명']} (+{s['상승률']}%)"
+                    print(line_text)
+                    lines.append(line_text)
+
+        if not found_theme:
+            print("없음.")
+            lines.append("없음.\n")
+
+        # 📊 15% 이상 상승 종목 (사유순)
+        if rows:
+            print("\n📊 [ 15% 이상 상승 ] (사유순)")
+            lines.append("\n📊 [ 15% 이상 상승 ] (사유순)\n")
+            sorted_rows = sorted(rows, key=lambda x: x['사유'])
+            for r in sorted_rows:
+                text_line = f"- {r['종목명']} (+{r['상승률']}%) — {r['사유']}"
+                print(text_line)
+                lines.append(text_line)
+        else:
+            print("\n📊 15% 이상 상승 종목 (사유순)\n없음.")
+            lines.append("\n📊 15% 이상 상승 종목 (사유순)\n없음.\n")
+            
+        # ✅ 정상 처리된 경우 날짜 하루 증가
+        date_cursor += datetime.timedelta(days=1)
+
+    
+    # ✅ 결과 저장 (누적)
+    
+    run_time = datetime.datetime.now().strftime("%Y-%m-%d %a %H:%M:%S")    # 실행 시각 기록 추가
+    lines.insert(0, f"")    # 시작 줄바꿈
+    lines.insert(0, f"#######################################################################")
+    lines.insert(0, f"🕒 [ 증시요약 ] marketS6.py ( {run_time} )")
+    lines.insert(0, f"#######################################################################")
+    lines.insert(0, f"")
+    
+    lines.append(f"")    # 마지막 줄바꿈
+    lines.append(f"#######################################################################")        # 마지막 줄바꿈
+    lines.append(f"")    # 마지막 줄바꿈
+    
+    with open(OUTPUT_PATH, "a", encoding="utf-8") as f:
+        f.write("\n".join(lines))
+        f.write("\n")
+
+    print(f"\n✅ 결과가 저장되었습니다: {OUTPUT_PATH}")
+    
+    # # while구문에서 다음 날짜로 지정
+    # date_cursor += datetime.timedelta(days=1)
+
+# 실행 예시
+if __name__ == "__main__":
+
+    summarize_themes(START_DATE, END_DATE)
