@@ -1,4 +1,6 @@
 # created : 2025-10-27
+# modified : 2025-10-27 함수 수정 (이름 변경, 주석 추가)
+# modified : 2025-10-27 리포트 날짜와 파일명 날짜 비교 검증
 
 import os
 import re
@@ -9,24 +11,61 @@ from bs4 import BeautifulSoup
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(SCRIPT_DIR, 'data')
-DATE_TODAY = datetime.date.today()
-OUTPUT_FILENAME = f"증시요약_{DATE_TODAY.strftime('%Y%m')}.md"
+TODAY_DATE = datetime.date.today()
+OUTPUT_FILENAME = f"증시요약_{TODAY_DATE.strftime('%Y%m')}.md"
 OUTPUT_PATH = os.path.join(DATA_DIR, OUTPUT_FILENAME)
 
 # 특정일자 html파일만 읽기를 원할 경우 설정
-START_DATE = datetime.date(2025,10,1)
-END_DATE = datetime.date(2025,10,31)
+START_DATE = None
+END_DATE = None
+# START_DATE = datetime.date(2025,10,1)
+# END_DATE = datetime.date(2025,10,31)
 
+## 문자열 정규화
 def normalize_reason(text: str) -> str:
     """사유 문자열 정규화: 공백 제거, 상한가/급등 제거"""
     text = re.sub(r'\s+', '', text)
     text = re.sub(r'(상한가|급등)', '', text)
     return text.strip()
 
-def extract_data_from_html(file_path):
-    """HTML 파일에서 종목명, 상승률, 사유 추출"""
-    with open(file_path, 'r', encoding='euc-kr') as f:
+## HTML 파일에서 데이터 추출 (종목명, 상승률, 사유)
+def extract_data_from_html(report_file):
+    # 호출된 날짜에 해당하는 리포트 파일 열기
+    with open(report_file, 'r', encoding='euc-kr') as f:
         soup = BeautifulSoup(f, 'html.parser')
+        
+    # ✅ HTML 상단의 "일시" 추출
+    html_date = None
+    date_td = None
+
+    # <strong>일시</strong>가 들어간 td를 찾아서 부모 td를 얻음
+    strong_tag = soup.find('strong', string=re.compile('일시'))
+    if strong_tag:
+        parent_td = strong_tag.find_parent('td')
+        if parent_td and parent_td.find_next_sibling('td'):
+            date_td = parent_td.find_next_sibling('td')
+            date_text = date_td.get_text(strip=True)
+            m = re.search(r'(\d{4})년\s*(\d{1,2})월\s*(\d{1,2})일', date_text)
+            if m:
+                html_date = f"{int(m.group(1)):04d}{int(m.group(2)):02d}{int(m.group(3)):02d}"
+
+    if not html_date:
+        print(f"⚠️ HTML 파일에 '일시' 정보가 없습니다: {report_file}")
+        return [], False
+
+    # ✅ 파일명에서 날짜 추출
+    file_match = re.search(r'(\d{8})', os.path.basename(report_file))
+    file_date = file_match.group(1) if file_match else None
+
+    # ✅ 날짜 검증
+    if html_date and file_date and html_date != file_date:
+        print(f"⚠️ 날짜 불일치: 파일명({file_date}) ↔ HTML({html_date})")
+        return [], False
+    elif not html_date:
+        print(f"⚠️ HTML 파일에 '일시' 정보가 없습니다: {report_file}")
+        return [], False
+    else:
+        print(f"✅ 날짜 확인 완료: {file_date}")
 
     rows = []
     for tr in soup.select('table.tbl tr'):
@@ -59,14 +98,15 @@ def extract_data_from_html(file_path):
             '상승률': rate,
             '사유': reason
         })
-    return rows
+    return rows, True
 
-def summarize_themes(start_date=None, end_date=None):
+## 증시요약 리포트 처리
+def summarize_market_report(start_date=None, end_date=None):
     """15% 이상 + 동일 사유 3개 이상 테마 및 전체 상승 종목 출력"""
     if start_date is None:
-        start_date = DATE_TODAY
+        start_date = TODAY_DATE
     if end_date is None:
-        end_date = DATE_TODAY
+        end_date = TODAY_DATE
         
     # ✅ END_DATE가 오늘보다 미래면, 오늘로 수정
     today = datetime.date.today()
@@ -114,9 +154,18 @@ def summarize_themes(start_date=None, end_date=None):
             date_cursor += datetime.timedelta(days=1)
             continue
 
-        # 첫 번째 파일 처리
+        # 파일 처리
         file = matched_files[0]
-        rows = extract_data_from_html(file)
+        rows, valid_date = extract_data_from_html(file)
+
+        # ✅ 날짜 불일치 또는 일시 누락 시 스킵
+        if not valid_date:
+            msg = "⚠️ HTML 파일의 날짜 정보가 맞지 않아 스킵됩니다."
+            print(msg)
+            lines.append(msg + "\n")
+            date_cursor += datetime.timedelta(days=1)
+            continue
+
         if not rows:
             msg = "⚠️ HTML 파일에 데이터가 없습니다."
             print(msg)
@@ -200,4 +249,12 @@ def summarize_themes(start_date=None, end_date=None):
 # 실행 예시
 if __name__ == "__main__":
 
-    summarize_themes(START_DATE, END_DATE)
+    # ✅ START_DATE, END_DATE가 None이면 오늘 날짜로 자동 설정
+    if 'START_DATE' not in globals() or START_DATE is None:
+        START_DATE = TODAY_DATE
+        print(f"✅ START_DATE 지정되지 않아, 오늘 날짜({START_DATE})로 설정되었습니다.")
+
+    if 'END_DATE' not in globals() or END_DATE is None:
+        END_DATE = TODAY_DATE
+        print(f"✅ END_DATE가 지정되지 않아, 오늘 날짜({END_DATE})로 설정되었습니다.")
+    summarize_market_report(START_DATE, END_DATE)
